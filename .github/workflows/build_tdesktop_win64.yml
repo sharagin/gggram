@@ -1,0 +1,95 @@
+name: Build GuGaGram Native (tdesktop Win64)
+
+on:
+  push:
+    branches: [ dev, main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GIT_TERMINAL_PROMPT: '0'
+  TDESKTOP_API_ID: '2040'
+  TDESKTOP_API_HASH: 'b18441a1ff607e10a989891a5462e627'
+
+jobs:
+  build-native-win64:
+    name: Compile Native GuGaGram.exe (Win64)
+    runs-on: windows-2022
+    timeout-minutes: 300
+
+    steps:
+      - name: Checkout Forked tdesktop + GuGaGram
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup MSVC x64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Cache tdesktop Libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ../Libraries
+          key: win64-tdesktop-libs-${{ hashFiles('Telegram/build/prepare/win.bat') }}
+          restore-keys: |
+            win64-tdesktop-libs-
+
+      - name: Integrate GuGaGram C++ Sources & Icon
+        shell: pwsh
+        run: ./apply_gugagram.ps1
+
+      - name: Prepare tdesktop Dependencies
+        shell: cmd
+        run: |
+          call Telegram\build\prepare\win.bat x64
+
+      - name: Configure CMake
+        shell: cmd
+        run: |
+          cd Telegram
+          call configure.bat -D TDESKTOP_API_ID=%TDESKTOP_API_ID% -D TDESKTOP_API_HASH=%TDESKTOP_API_HASH%
+
+      - name: Build Native GuGaGram.exe
+        shell: cmd
+        run: |
+          cmake --build out --config Release --target Telegram --parallel
+
+      - name: Package Portable Win64 Release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = "dist/GuGaGram-Native-win64"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+
+          $exe = Get-ChildItem -Path "out" -Filter "Telegram.exe" -Recurse | Select-Object -First 1
+          if (-not $exe) { exit 1 }
+
+          Copy-Item -Path $exe.FullName -Destination "$stage/GuGaGram.exe" -Force
+          $binDir = $exe.DirectoryName
+          Get-ChildItem -Path $binDir -Filter "*.dll" | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination $stage -Force
+          }
+          if (Test-Path "$binDir/modules") {
+            Copy-Item -Path "$binDir/modules" -Destination "$stage/modules" -Recurse -Force
+          }
+
+          $hash = (Get-FileHash -Path "$stage/GuGaGram.exe" -Algorithm SHA256).Hash.ToLower()
+          "$hash  GuGaGram.exe" | Out-File -FilePath "dist/SHA256SUMS.txt" -Encoding utf8
+
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/GuGaGram-Native-win64-by-sharagin.zip" -Force
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
+          name: GuGaGram Native C++ (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'Latest Build' }})
+          make_latest: true
+          files: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
